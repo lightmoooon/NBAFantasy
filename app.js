@@ -98,6 +98,7 @@ function show(){
   $('dashboard').hidden=false;
   options($('team'),league.teams,'key','name',$('team').value||league.teams.find(t=>t.mine)?.key);
   $('updated').textContent=(mode==='demo'?'範例資料 · ':'Yahoo 資料更新 · ')+ new Date(league.updated).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'})+' 台灣時間';
+  if(league.dailyUpdated) $('updated').textContent+=' · 上次夜間更新 '+new Date(league.dailyUpdated).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
   $('poolinfo').textContent='共 '+league.pool.filter(p=>p.status==='FA').length+' 位可立即加入，'+league.pool.filter(p=>p.status==='W').length+' 位待認領。';
   $('scoring').textContent='計分方式 '+(league.scoring||'未知')+' · '+(league.categories.map(c=>c.label).join('／')||'未提供聯盟計分項目');
   $('importStatus').textContent='';$('adds').value='';
@@ -239,7 +240,7 @@ setInterval(async()=>{
   const id=$('league').value;
   try{
     const updated=await request('/api/league?id='+encodeURIComponent(id));
-    if($('league').value===id&&updated.updated!==league.updated){league=updated;generation++;logs.clear();show();}
+    if($('league').value===id&&(updated.updated!==league.updated||updated.dailyUpdated!==league.dailyUpdated)){league=updated;generation++;logs.clear();show();}
   }catch(error){$('updated').textContent='自動更新失敗。'+error.message;}
 }, 900000);
 async function start(){
