@@ -51,7 +51,13 @@ async function yahoo(path) {
     if (!refreshing) refreshing = token({grant_type:'refresh_token', refresh_token:credentials.refresh, redirect_uri:redirect}).finally(()=>refreshing=null);
     await refreshing;
   }
-  return (await json(api+path+(path.includes('?')?'&':'?')+'format=json',{headers:{Authorization:'Bearer '+credentials.access}})).fantasy_content;
+  try {
+    return (await json(api+path+(path.includes('?')?'&':'?')+'format=json',{headers:{Authorization:'Bearer '+credentials.access}})).fantasy_content;
+  } catch (error) {
+    if (error.status === 403) throw new Error('Yahoo 拒絕聯盟讀取（HTTP 403）。請確認目前的 Client ID 已獲 Yahoo 核准 Fantasy Sports Read。');
+    if (error.status === 401) throw new Error('Yahoo 授權失效，請按「連結 Yahoo Fantasy」重新授權。');
+    throw error;
+  }
 }
 function player(record) {
   const p = merge(record);

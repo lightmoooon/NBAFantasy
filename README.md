@@ -5,8 +5,8 @@
 ## 連結正式 Yahoo 聯盟
 
 1. 安裝 Node.js 22 或以上。此專案不用安裝套件。
-2. 到 Yahoo Developer Network 建立應用程式並取得 Fantasy Sports Read 的授權。Yahoo 若要求額外審核，需先完成這一步。將 OAuth callback 設為你的確切回呼網址，路徑使用 /callback。
-3. 在 PowerShell 工作階段設定 YAHOO_CLIENT_ID、YAHOO_CLIENT_SECRET 與 YAHOO_REDIRECT_URI，再執行 node server.mjs，從 http://localhost:8787 開啟網頁。請勿把密鑰貼到聊天或提交到 Git。
+2. 向 Yahoo 申請 Fantasy Sports API 的唯讀存取，等 Yahoo 核准並將權限配置到你的應用程式。將 OAuth callback 設為你的確切回呼網址，路徑使用 /callback。申請入口：https://sports.yahoo.com/developer/access/
+3. 在 PowerShell 執行 .\Start-YahooDashboard.ps1。它會提示輸入獲核准的 Client ID、隱藏輸入 Client Secret，並顯示要開啟的網址。請勿把密鑰貼到聊天或提交到 Git。
 4. 如果 Yahoo 接受 http://localhost:8787/callback，回呼可直接使用本機網址。如果該應用程式要求 HTTPS 網域，需先設定由你掌控的 HTTPS 反向代理，將同一受保護的 HTTPS 網址指向本機 8787。用該 HTTPS 網址開啟網頁並登入，讓 OAuth 的狀態 Cookie 與 callback 使用相同來源。此專案的授權是單人使用，若轉發到遠端，代理必須有使用者驗證，不要把服務直接公開。
 5. 按「連結 Yahoo Fantasy」，在 Yahoo 授權頁完成登入，回到網頁選聯盟。OAuth Token 保存在本機 .yahoo-token.json。刪除本機 Token 之前，先關閉服務。也可在 Yahoo 帳戶撤銷授權。
 
