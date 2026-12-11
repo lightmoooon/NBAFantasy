@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: light-nba-fantasy
+    runtime: docker
+    plan: starter
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: DASHBOARD_PASSWORD
+        generateValue: true
+    disk:
+      name: yahoo-data
+      mountPath: /data
+      sizeGB: 1

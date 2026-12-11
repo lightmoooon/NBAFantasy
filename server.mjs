@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
+import { chown, mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,13 +14,18 @@ const hosted = bind === '0.0.0.0';
 const origin = redirect ? new URL(redirect).origin : '';
 const ownerPassword = process.env.DASHBOARD_PASSWORD;
 if (bind !== '127.0.0.1' && !hosted) throw new Error('BIND_HOST must be 127.0.0.1 or 0.0.0.0.');
-if (hosted && (!configured || !origin.startsWith('https://') || !ownerPassword || !process.env.DATA_DIR)) {
-  throw new Error('Hosted mode requires Yahoo credentials, an HTTPS callback, DASHBOARD_PASSWORD and persistent DATA_DIR.');
+if (hosted && (!ownerPassword || !process.env.DATA_DIR || (redirect && !origin.startsWith('https://')))) {
+  throw new Error('Hosted mode requires DASHBOARD_PASSWORD, persistent DATA_DIR and HTTPS for Yahoo callbacks.');
 }
 const hash = input => createHash('sha256').update(input).digest();
 const ownerAuthorization = ownerPassword ? hash('Basic '+Buffer.from('owner:'+ownerPassword).toString('base64')) : null;
 const directory = resolve(process.env.DATA_DIR || fileURLToPath(new URL('./',import.meta.url)));
 await mkdir(directory,{recursive:true,mode:0o700});
+if (process.env.DASHBOARD_DROP_ROOT === '1' && process.getuid?.() === 0) {
+  await chown(directory,1000,1000);
+  process.setgid(1000);
+  process.setuid(1000);
+}
 const api = 'https://fantasysports.yahooapis.com/fantasy/v2/';
 const espn = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/';
 const tokenPath = join(directory,'.yahoo-token.json');
@@ -29,7 +34,10 @@ const cache = new Map();
 const state = new Map();
 const allowedHosts = new Set(['localhost:'+port, '127.0.0.1:'+port]);
 if (redirect) allowedHosts.add(new URL(redirect).host);
+if (process.env.RENDER_EXTERNAL_HOSTNAME) allowedHosts.add(process.env.RENDER_EXTERNAL_HOSTNAME);
 let credentials = await readFile(tokenPath, 'utf8').then(JSON.parse).catch(() => null);
+const refreshPath = join(directory,'daily-refresh.json');
+let dailyRefresh = await readFile(refreshPath,'utf8').then(JSON.parse).catch(()=>null);
 let refreshing;
 const date = () => new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Taipei', dateStyle:'short'}).format(new Date());
 const merge = value => Array.isArray(value) ? Object.assign({}, ...value.filter(v => v && typeof v === 'object')) : value || {};
@@ -181,7 +189,9 @@ async function authenticateRequest(req,res,url){
   if(!nonce||cookie!==nonce||Date.now()>(state.get(nonce)||0)||!url.searchParams.get('code')){res.writeHead(400);res.end('授權未完成或已逾時，請回首頁重試。');return;}
   state.delete(nonce);
   await token({grant_type:'authorization_code', code:url.searchParams.get('code'), redirect_uri:redirect});
-  cache.clear();res.writeHead(302,{Location:'/', 'Set-Cookie':'oauth=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'});res.end();
+  cache.clear();dailyRefresh=null;
+  await writeFile(refreshPath,'null',{mode:0o600});
+  res.writeHead(302,{Location:'/', 'Set-Cookie':'oauth=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'});res.end();
 }
 const html=await readFile(new URL('./index.html',import.meta.url));
 const script=await readFile(new URL('./app.js',import.meta.url));
@@ -189,6 +199,7 @@ const reply=(res,status,data,type='application/json; charset=utf-8')=>{res.write
 const ips=['127.0.0.1','::ffff:127.0.0.1','::1'];
 http.createServer(async(req,res)=>{
   try{
+    if(req.method==='GET' && req.url==='/healthz')return reply(res,200,{ok:true});
     if(!hosted && !ips.includes(req.socket.remoteAddress))return reply(res,403,{error:'只接受本機連線。'});
     if(!allowedHosts.has(req.headers.host))return reply(res,403,{error:'不接受這個主機名稱。'});
     if (ownerAuthorization && !timingSafeEqual(hash(req.headers.authorization||''),ownerAuthorization)) {
@@ -203,17 +214,37 @@ http.createServer(async(req,res)=>{
     if(url.pathname==='/api/status')return reply(res,200,{configured,connected:Boolean(credentials)});
     if(url.pathname==='/api/leagues')return reply(res,200,await readLeagues());
     const id=url.searchParams.get('id')||'';
-    if(url.pathname==='/api/league' && /^\d+\.l\.\d+$/.test(id))return reply(res,200,await snapshot(id,url.searchParams.has('refresh')));
+    if(url.pathname==='/api/league' && /^\d+\.l\.\d+$/.test(id)){
+      const data=await snapshot(id,url.searchParams.has('refresh'));
+      const completed=dailyRefresh?.leagues?.[id];
+      return reply(res,200,{...data,dailyUpdated:completed?.updated||null});
+    }
     if(url.pathname==='/api/log' && credentials)return reply(res,200,await gamelog((url.searchParams.get('name')||'').slice(0,100),url.searchParams.get('team'),Number(url.searchParams.get('season'))));
     return reply(res,404,{error:'找不到資料。'});
   }catch(error){reply(res,502,{error:error.message});}
 }).listen(port,bind,()=>console.log('NBA Fantasy Dashboard '+(hosted?origin:'http://localhost:'+port)));
-let scheduledDate;
-setInterval(async()=>{
+let dailyInProgress=false;
+async function updateDaily(){
   const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Taipei',hour:'2-digit',hourCycle:'h23'}).format(new Date());
-  if(Number(local)<21||scheduledDate===date()||!credentials)return;
-  scheduledDate=date();
-  try { const leagues=await readLeagues();const result=await Promise.allSettled(leagues.map(l=>snapshot(l.id,true)));if(result.some(r=>r.status==='rejected'))scheduledDate=null; }
-  catch {scheduledDate=null;}
-},300000).unref();
+  const day=date();
+  if(Number(local)<21||dailyRefresh?.day===day||dailyInProgress||!credentials||!configured)return;
+  dailyInProgress=true;
+  try {
+    const leagues=await readLeagues();
+    if(!leagues.length)return;
+    const snapshots=await Promise.all(leagues.map(l=>snapshot(l.id,true)));
+    const record={day,leagues:Object.fromEntries(leagues.map((l,i)=>[l.id,{updated:snapshots[i].updated}]))};
+    const temp=join(directory,'daily-refresh.tmp');
+    await writeFile(temp,JSON.stringify(record),{mode:0o600});
+    await rename(temp,refreshPath);
+    dailyRefresh=record;
+    console.log('Daily Yahoo free-agent refresh completed for '+leagues.length+' league(s) on '+day+' Asia/Taipei.');
+  } catch(error) {
+    console.warn('Daily Yahoo refresh will retry: '+error.message);
+  } finally {
+    dailyInProgress=false;
+  }
+}
+setInterval(updateDaily,300000).unref();
+void updateDaily();
 
