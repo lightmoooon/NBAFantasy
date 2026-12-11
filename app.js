@@ -243,6 +243,20 @@ setInterval(async()=>{
   }catch(error){$('updated').textContent='自動更新失敗。'+error.message;}
 }, 900000);
 async function start(){
+  if (location.hostname.endsWith('.github.io')) {
+    $('demo').hidden=false;
+    try {
+      const config=await request(new URL('dashboard-config.json',location.href));
+      const target=new URL(config.dashboardUrl);
+      if(target.protocol!=='https:'||target.username||target.password)throw new Error('Invalid dashboard URL');
+      $('online').href=target.href;
+      $('online').hidden=false;
+      $('connection').textContent='手機可從這裡開啟登入版，授權後即可讀取私人聯盟。';
+    } catch {
+      $('connection').textContent='此頁可查看範例。部署 Yahoo 登入服務並填入 dashboard-config.json 後，就能從這裡開啟登入版。';
+    }
+    return;
+  }
   try{
     const status=await request('/api/status');
     $('demo').hidden=status.connected;

@@ -1,15 +1,30 @@
 import http from 'node:http';
-import { readFile, writeFile, rename } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const port = Number(process.env.PORT || 8787);
 const client = process.env.YAHOO_CLIENT_ID;
 const secret = process.env.YAHOO_CLIENT_SECRET;
 const redirect = process.env.YAHOO_REDIRECT_URI;
 const configured = Boolean(client && secret && redirect);
+const bind = process.env.BIND_HOST || '127.0.0.1';
+const hosted = bind === '0.0.0.0';
+const origin = redirect ? new URL(redirect).origin : '';
+const ownerPassword = process.env.DASHBOARD_PASSWORD;
+if (bind !== '127.0.0.1' && !hosted) throw new Error('BIND_HOST must be 127.0.0.1 or 0.0.0.0.');
+if (hosted && (!configured || !origin.startsWith('https://') || !ownerPassword || !process.env.DATA_DIR)) {
+  throw new Error('Hosted mode requires Yahoo credentials, an HTTPS callback, DASHBOARD_PASSWORD and persistent DATA_DIR.');
+}
+const hash = input => createHash('sha256').update(input).digest();
+const ownerAuthorization = ownerPassword ? hash('Basic '+Buffer.from('owner:'+ownerPassword).toString('base64')) : null;
+const directory = resolve(process.env.DATA_DIR || fileURLToPath(new URL('./',import.meta.url)));
+await mkdir(directory,{recursive:true,mode:0o700});
 const api = 'https://fantasysports.yahooapis.com/fantasy/v2/';
 const espn = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/';
-const tokenPath = new URL('./.yahoo-token.json', import.meta.url);
+const tokenPath = join(directory,'.yahoo-token.json');
+const tokenTemp = join(directory,'.yahoo-token.tmp');
 const cache = new Map();
 const state = new Map();
 const allowedHosts = new Set(['localhost:'+port, '127.0.0.1:'+port]);
@@ -41,8 +56,8 @@ async function token(body) {
   });
   const next = {access: result.access_token, refresh: result.refresh_token || credentials?.refresh, expires: Date.now() + Number(result.expires_in)*1000};
   if (!next.access || !next.refresh) throw new Error('Yahoo 未提供可續期的授權。');
-  await writeFile(new URL('./.yahoo-token.tmp', import.meta.url), JSON.stringify(next), {mode:0o600});
-  await rename(new URL('./.yahoo-token.tmp', import.meta.url),tokenPath);
+  await writeFile(tokenTemp, JSON.stringify(next), {mode:0o600});
+  await rename(tokenTemp,tokenPath);
   credentials=next;
 }
 async function yahoo(path) {
@@ -174,8 +189,12 @@ const reply=(res,status,data,type='application/json; charset=utf-8')=>{res.write
 const ips=['127.0.0.1','::ffff:127.0.0.1','::1'];
 http.createServer(async(req,res)=>{
   try{
-    if(!ips.includes(req.socket.remoteAddress))return reply(res,403,{error:'只接受本機連線。'});
+    if(!hosted && !ips.includes(req.socket.remoteAddress))return reply(res,403,{error:'只接受本機連線。'});
     if(!allowedHosts.has(req.headers.host))return reply(res,403,{error:'不接受這個主機名稱。'});
+    if (ownerAuthorization && !timingSafeEqual(hash(req.headers.authorization||''),ownerAuthorization)) {
+      res.writeHead(401,{'WWW-Authenticate':'Basic realm="NBA Fantasy Dashboard", charset="UTF-8"','Cache-Control':'no-store'});
+      res.end('Dashboard password required.');return;
+    }
     if(req.method!=='GET')return reply(res,405,{error:'不支援此操作。'});
     const url=new URL(req.url,'http://localhost');
     if(url.pathname==='/')return reply(res,200,html,'text/html; charset=utf-8');
@@ -188,7 +207,7 @@ http.createServer(async(req,res)=>{
     if(url.pathname==='/api/log' && credentials)return reply(res,200,await gamelog((url.searchParams.get('name')||'').slice(0,100),url.searchParams.get('team'),Number(url.searchParams.get('season'))));
     return reply(res,404,{error:'找不到資料。'});
   }catch(error){reply(res,502,{error:error.message});}
-}).listen(port,'127.0.0.1',()=>console.log('NBA Fantasy Dashboard http://localhost:'+port));
+}).listen(port,bind,()=>console.log('NBA Fantasy Dashboard '+(hosted?origin:'http://localhost:'+port)));
 let scheduledDate;
 setInterval(async()=>{
   const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Taipei',hour:'2-digit',hourCycle:'h23'}).format(new Date());
